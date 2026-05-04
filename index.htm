@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Omnichord S23U Dynamic</title>
+    <style>
+        :root {
+            --bg-color: #1a1a1a;
+            --major-color: #ffffff;
+            --minor-color: #999999;
+            --seventh-color: #ff6b6b;
+            --active-glow: #4ecdc4;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: var(--bg-color);
+            font-family: sans-serif;
+            overflow: hidden;
+            touch-action: none;
+            height: 100vh;
+            width: 100vw;
+            display: flex;
+        }
+
+        /* 80% of width for Chords, ensures they stay on screen */
+        #chord-panel {
+            width: 80vw;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-evenly;
+            padding: 1vh 1vw;
+            background: #252525;
+            border-right: 2px solid #444;
+        }
+
+        .chord-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            height: 30%; /* Three rows take up roughly equal vertical space */
+            gap: 5px;
+        }
+
+        .btn {
+            flex: 1;
+            height: 80%; /* Keeps buttons slightly rectangular/oval and spaced */
+            margin: 0 4px;
+            border-radius: 15px;
+            border: none;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-size: clamp(12px, 2vw, 24px); /* Responsive text size */
+            box-shadow: 0 4px #000;
+            cursor: pointer;
+            user-select: none;
+            transition: transform 0.05s;
+        }
+
+        .major { background: var(--major-color); color: #222; }
+        .minor { background: var(--minor-color); color: #fff; }
+        .seventh { background: var(--seventh-color); color: #fff; }
+
+        .btn.active {
+            transform: translateY(4px);
+            box-shadow: 0 0px #000;
+            background: var(--active-glow) !important;
+            color: white;
+        }
+
+        /* 20% of width for Strumplate */
+        #performance-panel {
+            width: 20vw;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            padding: 10px;
+            background: #111;
+        }
+
+        #strum-plate {
+            flex: 1;
+            background: linear-gradient(to bottom, #111, #222, #111);
+            border: 2px solid #444;
+            border-radius: 20px;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .string {
+            position: absolute;
+            width: 100%;
+            height: 1px;
+            background: rgba(78, 205, 196, 0.2);
+            pointer-events: none;
+        }
+
+        #sustain-container {
+            height: 80px;
+            color: #888;
+            font-size: 10px;
+            text-align: center;
+            padding-top: 10px;
+        }
+
+        #sustain {
+            width: 100%;
+            accent-color: var(--active-glow);
+        }
+
+        #overlay {
+            position: fixed;
+            inset: 0;
+            background: #000;
+            color: white;
+            z-index: 9999;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+<div id="overlay" onclick="startApp()">
+    <div>
+        <h1>OMNICHORD S23U</h1>
+        <p>Tap to start</p>
+    </div>
+</div>
+
+<div id="chord-panel">
+    <div class="chord-row" id="row-major"></div>
+    <div class="chord-row" id="row-minor"></div>
+    <div class="chord-row" id="row-7th"></div>
+</div>
+
+<div id="performance-panel">
+    <div id="strum-plate"></div>
+    <div id="sustain-container">
+        SUSTAIN
+        <input type="range" id="sustain" min="0.1" max="4.0" step="0.1" value="1.5">
+    </div>
+</div>
+
+<script>
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const rootNotes = ["Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#"];
+    const midiMap = { "C": 60, "Db": 61, "D": 62, "Eb": 63, "E": 64, "F": 65, "F#": 66, "G": 67, "Ab": 68, "A": 69, "Bb": 70, "B": 71 };
+    
+    let currentChordNotes = [];
+    let lastIndex = -1;
+    let activeBtn = null;
+
+    function startApp() {
+        audioCtx.resume();
+        document.getElementById('overlay').style.display = 'none';
+        initUI();
+    }
+
+    function initUI() {
+        const rows = {
+            major: document.getElementById('row-major'),
+            minor: document.getElementById('row-minor'),
+            seventh: document.getElementById('row-7th')
+        };
+
+        rootNotes.forEach(note => {
+            ['major', 'minor', 'seventh'].forEach(type => {
+                const btn = document.createElement('div');
+                btn.className = `btn ${type}`;
+                const suffix = type === 'major' ? '' : type === 'minor' ? 'm' : '7';
+                btn.innerHTML = `<span>${note}${suffix}</span>`;
+                
+                btn.addEventListener('pointerdown', (e) => {
+                    if(activeBtn) activeBtn.classList.remove('active');
+                    btn.classList.add('active');
+                    activeBtn = btn;
+                    updateChord(note, type);
+                });
+                rows[type].appendChild(btn);
+            });
+        });
+
+        const plate = document.getElementById('strum-plate');
+        for(let i=0; i<16; i++) {
+            const s = document.createElement('div');
+            s.className = 'string';
+            s.style.top = `${(i * 6.25)}%`;
+            plate.appendChild(s);
+        }
+        updateChord('C', 'major');
+    }
+
+    function updateChord(root, type) {
+        let base = midiMap[root];
+        let intervals = type === 'major' ? [0, 4, 7] : type === 'minor' ? [0, 3, 7] : [0, 4, 7, 10];
+        currentChordNotes = [];
+        for (let oct = -1; oct < 3; oct++) {
+            intervals.forEach(semi => currentChordNotes.push(base + semi + (oct * 12)));
+        }
+        currentChordNotes.sort((a, b) => b - a);
+    }
+
+    function playNote(midi) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        const filter = audioCtx.createBiquadFilter();
+        const sustain = parseFloat(document.getElementById('sustain').value);
+
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(440 * Math.pow(2, (midi - 69) / 12), audioCtx.currentTime);
+
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(1400, audioCtx.currentTime);
+        filter.frequency.exponentialRampToValueAtTime(200, audioCtx.currentTime + sustain);
+
+        gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + sustain);
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(audioCtx.destination);
+
+        osc.start();
+        osc.stop(audioCtx.currentTime + sustain);
+    }
+
+    const plate = document.getElementById('strum-plate');
+    const handleStrum = (e) => {
+        const rect = plate.getBoundingClientRect();
+        const clientY = (e.touches ? e.touches[0].clientY : e.clientY);
+        const percent = (clientY - rect.top) / rect.height;
+        const index = Math.floor(percent * currentChordNotes.length);
+
+        if (index >= 0 && index < currentChordNotes.length && index !== lastIndex) {
+            playNote(currentChordNotes[index]);
+            lastIndex = index;
+            const strings = document.querySelectorAll('.string');
+            if(strings[index]) {
+                strings[index].style.background = '#4ecdc4';
+                setTimeout(() => { strings[index].style.background = ''; }, 100);
+            }
+        }
+    };
+
+    plate.addEventListener('pointermove', handleStrum);
+    plate.addEventListener('pointerdown', (e) => { lastIndex = -1; handleStrum(e); });
+</script>
+</body>
+</html>
