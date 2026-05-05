@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes">
     <title>Omnichord S23U Dynamic</title>
     <style>
         :root {
@@ -27,7 +27,6 @@
             display: flex;
         }
 
-        /* 80% of width for Chords, ensures they stay on screen */
         #chord-panel {
             width: 80vw;
             height: 100vh;
@@ -43,13 +42,13 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
-            height: 30%; /* Three rows take up roughly equal vertical space */
+            height: 30%;
             gap: 5px;
         }
 
         .btn {
             flex: 1;
-            height: 80%; /* Keeps buttons slightly rectangular/oval and spaced */
+            height: 80%;
             margin: 0 4px;
             border-radius: 15px;
             border: none;
@@ -58,7 +57,7 @@
             align-items: center;
             justify-content: center;
             font-weight: bold;
-            font-size: clamp(12px, 2vw, 24px); /* Responsive text size */
+            font-size: clamp(12px, 2vw, 24px);
             box-shadow: 0 4px #000;
             cursor: pointer;
             user-select: none;
@@ -76,7 +75,6 @@
             color: white;
         }
 
-        /* 20% of width for Strumplate */
         #performance-panel {
             width: 20vw;
             height: 100vh;
@@ -153,108 +151,247 @@
 </div>
 
 <script>
-    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const rootNotes = ["Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#"];
-    const midiMap = { "C": 60, "Db": 61, "D": 62, "Eb": 63, "E": 64, "F": 65, "F#": 66, "G": 67, "Ab": 68, "A": 69, "Bb": 70, "B": 71 };
-    
-    let currentChordNotes = [];
-    let lastIndex = -1;
-    let activeBtn = null;
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
-    function startApp() {
-        audioCtx.resume();
-        document.getElementById('overlay').style.display = 'none';
-        initUI();
-    }
+const rootNotes = ["Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#"];
 
-    function initUI() {
-        const rows = {
-            major: document.getElementById('row-major'),
-            minor: document.getElementById('row-minor'),
-            seventh: document.getElementById('row-7th')
-        };
+const midiMap = {
+    "C": 60,
+    "Db": 61,
+    "D": 62,
+    "Eb": 63,
+    "E": 64,
+    "F": 65,
+    "F#": 66,
+    "G": 67,
+    "Ab": 68,
+    "A": 69,
+    "Bb": 70,
+    "B": 71
+};
 
-        rootNotes.forEach(note => {
-            ['major', 'minor', 'seventh'].forEach(type => {
-                const btn = document.createElement('div');
-                btn.className = `btn ${type}`;
-                const suffix = type === 'major' ? '' : type === 'minor' ? 'm' : '7';
-                btn.innerHTML = `<span>${note}${suffix}</span>`;
-                
-                btn.addEventListener('pointerdown', (e) => {
-                    if(activeBtn) activeBtn.classList.remove('active');
-                    btn.classList.add('active');
-                    activeBtn = btn;
-                    updateChord(note, type);
-                });
-                rows[type].appendChild(btn);
-            });
-        });
+const STRUM_NOTES = 16;
 
-        const plate = document.getElementById('strum-plate');
-        for(let i=0; i<16; i++) {
-            const s = document.createElement('div');
-            s.className = 'string';
-            s.style.top = `${(i * 6.25)}%`;
-            plate.appendChild(s);
-        }
-        updateChord('C', 'major');
-    }
+let currentChordNotes = [];
+let lastIndex = -1;
+let activeBtn = null;
 
-    function updateChord(root, type) {
-        let base = midiMap[root];
-        let intervals = type === 'major' ? [0, 4, 7] : type === 'minor' ? [0, 3, 7] : [0, 4, 7, 10];
-        currentChordNotes = [];
-        for (let oct = -1; oct < 3; oct++) {
-            intervals.forEach(semi => currentChordNotes.push(base + semi + (oct * 12)));
-        }
-        currentChordNotes.sort((a, b) => b - a);
-    }
+let plate = null;
+let strings = [];
 
-    function playNote(midi) {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        const filter = audioCtx.createBiquadFilter();
-        const sustain = parseFloat(document.getElementById('sustain').value);
+let lastY = null;
+let smoothedY = null;
 
-        osc.type = 'square';
-        osc.frequency.setValueAtTime(440 * Math.pow(2, (midi - 69) / 12), audioCtx.currentTime);
+const SMOOTHING = 0.28;
+const RETRIGGER_PIXELS = 6;
+const HYSTERESIS = 0.18;
 
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(1400, audioCtx.currentTime);
-        filter.frequency.exponentialRampToValueAtTime(200, audioCtx.currentTime + sustain);
+function startApp() {
+    audioCtx.resume();
+    document.getElementById('overlay').style.display = 'none';
+    initUI();
+}
 
-        gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + sustain);
-
-        osc.connect(filter);
-        filter.connect(gain);
-        gain.connect(audioCtx.destination);
-
-        osc.start();
-        osc.stop(audioCtx.currentTime + sustain);
-    }
-
-    const plate = document.getElementById('strum-plate');
-    const handleStrum = (e) => {
-        const rect = plate.getBoundingClientRect();
-        const clientY = (e.touches ? e.touches[0].clientY : e.clientY);
-        const percent = (clientY - rect.top) / rect.height;
-        const index = Math.floor(percent * currentChordNotes.length);
-
-        if (index >= 0 && index < currentChordNotes.length && index !== lastIndex) {
-            playNote(currentChordNotes[index]);
-            lastIndex = index;
-            const strings = document.querySelectorAll('.string');
-            if(strings[index]) {
-                strings[index].style.background = '#4ecdc4';
-                setTimeout(() => { strings[index].style.background = ''; }, 100);
-            }
-        }
+function initUI() {
+    const rows = {
+        major: document.getElementById('row-major'),
+        minor: document.getElementById('row-minor'),
+        seventh: document.getElementById('row-7th')
     };
 
+    rootNotes.forEach(note => {
+        ['major', 'minor', 'seventh'].forEach(type => {
+            const btn = document.createElement('div');
+            btn.className = `btn ${type}`;
+
+            const suffix =
+                type === 'major' ? '' :
+                type === 'minor' ? 'm' : '7';
+
+            btn.innerHTML = `<span>${note}${suffix}</span>`;
+
+            btn.addEventListener('pointerdown', () => {
+                if (activeBtn) activeBtn.classList.remove('active');
+                btn.classList.add('active');
+                activeBtn = btn;
+                updateChord(note, type);
+            });
+
+            rows[type].appendChild(btn);
+        });
+    });
+
+    buildStrumPlate();
+    updateChord('C', 'major');
+}
+
+function buildStrumPlate() {
+    plate = document.getElementById('strum-plate');
+    plate.innerHTML = '';
+    strings = [];
+
+    for (let i = 0; i < STRUM_NOTES; i++) {
+        const s = document.createElement('div');
+        s.className = 'string';
+        s.style.top = `${(i / (STRUM_NOTES - 1)) * 100}%`;
+        plate.appendChild(s);
+        strings.push(s);
+    }
+
+    plate.addEventListener('pointerdown', (e) => {
+        plate.setPointerCapture(e.pointerId);
+
+        lastIndex = -1;
+        lastY = null;
+        smoothedY = null;
+
+        handleStrum(e);
+    });
+
     plate.addEventListener('pointermove', handleStrum);
-    plate.addEventListener('pointerdown', (e) => { lastIndex = -1; handleStrum(e); });
+
+    plate.addEventListener('pointerup', () => {
+        lastIndex = -1;
+        lastY = null;
+        smoothedY = null;
+    });
+
+    plate.addEventListener('pointercancel', () => {
+        lastIndex = -1;
+        lastY = null;
+        smoothedY = null;
+    });
+}
+
+function updateChord(root, type) {
+    const base = midiMap[root];
+
+    const intervals =
+        type === 'major' ? [0, 4, 7] :
+        type === 'minor' ? [0, 3, 7] :
+        [0, 4, 7, 10];
+
+    currentChordNotes = [];
+
+    for (let oct = -1; oct < 3; oct++) {
+        intervals.forEach(semi => {
+            currentChordNotes.push(base + semi + (oct * 12));
+        });
+    }
+
+    currentChordNotes.sort((a, b) => b - a);
+}
+
+function playNote(midi) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    const filter = audioCtx.createBiquadFilter();
+
+    const sustain = parseFloat(
+        document.getElementById('sustain').value
+    );
+
+    osc.type = 'square';
+
+    osc.frequency.setValueAtTime(
+        440 * Math.pow(2, (midi - 69) / 12),
+        audioCtx.currentTime
+    );
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1400, audioCtx.currentTime);
+    filter.frequency.exponentialRampToValueAtTime(
+        200,
+        audioCtx.currentTime + sustain
+    );
+
+    gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(
+        0.001,
+        audioCtx.currentTime + sustain
+    );
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    osc.start();
+    osc.stop(audioCtx.currentTime + sustain);
+}
+
+function handleStrum(e) {
+    if (!plate || !currentChordNotes.length) return;
+
+    const rect = plate.getBoundingClientRect();
+    const clientY = e.clientY;
+
+    if (clientY < rect.top || clientY > rect.bottom) return;
+
+    const y = clientY - rect.top;
+
+    if (smoothedY === null) {
+        smoothedY = y;
+    } else {
+        smoothedY += (y - smoothedY) * SMOOTHING;
+    }
+
+    if (lastY !== null) {
+        const movement = Math.abs(smoothedY - lastY);
+        if (movement < RETRIGGER_PIXELS) return;
+    }
+
+    const percent = Math.max(
+        0,
+        Math.min(0.9999, smoothedY / rect.height)
+    );
+
+    const noteFloat = percent * currentChordNotes.length;
+    const baseIndex = Math.floor(noteFloat);
+    const frac = noteFloat - baseIndex;
+
+    let index = baseIndex;
+
+    if (lastIndex !== -1) {
+        if (baseIndex === lastIndex) {
+            if (frac < (1 - HYSTERESIS)) {
+                index = lastIndex;
+            }
+        } else if (baseIndex === lastIndex + 1) {
+            if (frac < HYSTERESIS) {
+                index = lastIndex;
+            }
+        } else if (baseIndex === lastIndex - 1) {
+            if (frac > (1 - HYSTERESIS)) {
+                index = lastIndex;
+            }
+        }
+    }
+
+    index = Math.max(
+        0,
+        Math.min(currentChordNotes.length - 1, index)
+    );
+
+    if (index !== lastIndex) {
+        playNote(currentChordNotes[index]);
+        lastIndex = index;
+
+        const stringIndex = Math.floor(
+            index * STRUM_NOTES / currentChordNotes.length
+        );
+
+        if (strings[stringIndex]) {
+            strings[stringIndex].style.background = '#4ecdc4';
+
+            setTimeout(() => {
+                strings[stringIndex].style.background = '';
+            }, 70);
+        }
+    }
+
+    lastY = smoothedY;
+}
 </script>
+
 </body>
 </html>
